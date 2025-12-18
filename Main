@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>HTML Sculpt Editor</title>
+<style>
+  body { margin:0; overflow:hidden; background:#111; font-family:system-ui, sans-serif; }
+  #ui {
+    position:absolute; top:12px; left:12px; width:300px;
+    background:rgba(20,20,20,0.94); color:#eee;
+    border:1px solid #333; border-radius:12px;
+    padding:12px; box-shadow:0 10px 30px rgba(0,0,0,.55);
+  }
+  h2 { margin:0 0 8px; text-align:center; font-size:14px; }
+  .group { margin-bottom:10px; }
+  label { font-size:12px; color:#ccc; display:block; margin-bottom:4px; }
+  select, button, input { width:100%; box-sizing:border-box; }
+  select, button {
+    background:#222; color:#eee; border:1px solid #444;
+    border-radius:6px; padding:6px; cursor:pointer;
+  }
+  button:hover { background:#2a2a2a; }
+  input[type=range] { accent-color:#4aa3ff; }
+  .divider { height:1px; background:#333; margin:10px 0; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <h2>Sculpt Editor</h2>
+
+  <div class="group">
+    <label>Base Shape</label>
+    <select id="shape">
+      <option value="sphere">Sphere</option>
+      <option value="cube">Cube</option>
+      <option value="cylinder">Cylinder</option>
+      <option value="cone">Cone</option>
+    </select>
+    <button id="reset">Reset Shape</button>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="group">
+    <label>Brush</label>
+    <select id="brush">
+      <option value="inflate">Inflate</option>
+      <option value="deflate">Deflate</option>
+      <option value="pinch">Pinch</option>
+      <option value="flatten">Flatten</option>
+      <option value="smooth">Smooth</option>
+    </select>
+  </div>
+
+  <div class="group">
+    <label>Brush Size</label>
+    <input id="size" type="range" min="0.2" max="3" step="0.05" value="1">
+  </div>
+
+  <div class="group">
+    <label>Brush Strength</label>
+    <input id="strength" type="range" min="0.1" max="3" step="0.1" value="1">
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="group">
+    <label>Shape Color</label>
+    <input id="shapeColor" type="color" value="#ffffff">
+  </div>
+
+  <div class="group">
+    <label>Background Color</label>
+    <input id="bgColor" type="color" value="#111111">
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="group">
+    <label>Subdivision Level</label>
+    <input id="subdiv" type="range" min="1" max="3" step="1" value="1">
+    <button id="subdivide">Subdivide Mesh</button>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="group">
+    <label>STL Import</label>
+    <input id="stlInput" type="file" accept=".stl">
+  </div>
+
+  <div class="group">
+    <button id="exportSTL">Export STL</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/exporters/STLExporter.js"></script>
+
+<script>
+// ---------- SCENE ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#111');
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 100);
+camera.position.z = 4;
+
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff,0.6));
+const light = new THREE.DirectionalLight(0xffffff,1);
+light.position.set(3,3,3);
+scene.add(light);
+
+// ---------- MESH ----------
+let geometry, mesh;
+const material = new THREE.MeshStandardMaterial({ color:0xffffff });
+
+function createShape(type){
+  if(mesh) scene.remove(mesh);
+  switch(type){
+    case 'cube': geometry=new THREE.BoxGeometry(1.6,1.6,1.6,20,20,20); break;
+    case 'cylinder': geometry=new THREE.CylinderGeometry(1,1,2,32,32); break;
+    case 'cone': geometry=new THREE.ConeGeometry(1,2,32,32); break;
+    default: geometry=new THREE.IcosahedronGeometry(1,3);
+  }
+  geometry = geometry.toNonIndexed();
+  geometry.computeVertexNormals();
+  mesh = new THREE.Mesh(geometry, material);
+  scene.add(mesh);
+}
+createShape('sphere');
+
+// ---------- UI ----------
+document.getElementById('shape').onchange=e=>createShape(e.target.value);
+document.getElementById('reset').onclick=()=>createShape(document.getElementById('shape').value);
+document.getElementById('shapeColor').oninput=e=>material.color.set(e.target.value);
+document.getElementById('bgColor').oninput=e=>scene.background.set(e.target.value);
+
+// ---------- SCULPT ----------
+const raycaster=new THREE.Raycaster();
+const mouse=new THREE.Vector2();
+let sculpting=false, rotating=false;
+let lastX=0,lastY=0;
+const v=new THREE.Vector3(), wv=new THREE.Vector3(), n=new THREE.Vector3();
+
+window.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('mousedown',e=>{
+  lastX=e.clientX; lastY=e.clientY;
+  if(e.button===0) sculpting=true;
+  if(e.button===2) rotating=true;
+});
+window.addEventListener('mouseup',()=>{ sculpting=false; rotating=false; });
+
+window.addEventListener('mousemove',e=>{
+  const dx=e.clientX-lastX, dy=e.clientY-lastY;
+  lastX=e.clientX; lastY=e.clientY;
+  if(rotating){ mesh.rotation.y+=dx*0.005; mesh.rotation.x+=dy*0.005; }
+  if(!sculpting) return;
+
+  mouse.x=(e.clientX/innerWidth)*2-1;
+  mouse.y=-(e.clientY/innerHeight)*2+1;
+  raycaster.setFromCamera(mouse,camera);
+  const hit=raycaster.intersectObject(mesh)[0];
+  if(!hit) return;
+
+  const pos=geometry.attributes.position;
+  const radius=+document.getElementById('size').value;
+  const strength=+document.getElementById('strength').value;
+  const center=hit.point.clone();
+  n.copy(hit.face.normal).transformDirection(mesh.matrixWorld).normalize();
+
+  for(let i=0;i<pos.count;i++){
+    v.fromBufferAttribute(pos,i);
+    wv.copy(v).applyMatrix4(mesh.matrixWorld);
+    const d=wv.distanceTo(center);
+    if(d>radius) continue;
+    const fall=Math.exp(-(d*d)/(radius*radius));
+    const s=strength*fall*0.015;
+
+    const brush=document.getElementById('brush').value;
+    if(brush==='inflate') wv.addScaledVector(n,s);
+    if(brush==='deflate') wv.addScaledVector(n,-s);
+    if(brush==='pinch') wv.lerp(center,s);
+    if(brush==='flatten') wv.lerp(center,s*0.5);
+    if(brush==='smooth') wv.lerp(center,s*0.8);
+
+    v.copy(mesh.worldToLocal(wv));
+    pos.setXYZ(i,v.x,v.y,v.z);
+  }
+  pos.needsUpdate=true;
+  geometry.computeVertexNormals();
+});
+
+window.addEventListener('wheel',e=>{
+  camera.position.z+=e.deltaY*0.002;
+  camera.position.z=Math.max(2,Math.min(8,camera.position.z));
+});
+
+window.addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+// ---------- UNIFORM SUBDIVISION ----------
+function subdivideOnce(geom){
+  const pos=geom.attributes.position.array;
+  const out=[];
+  for(let i=0;i<pos.length;i+=9){
+    const A=new THREE.Vector3(pos[i],pos[i+1],pos[i+2]);
+    const B=new THREE.Vector3(pos[i+3],pos[i+4],pos[i+5]);
+    const C=new THREE.Vector3(pos[i+6],pos[i+7],pos[i+8]);
+    const AB=A.clone().add(B).multiplyScalar(0.5);
+    const BC=B.clone().add(C).multiplyScalar(0.5);
+    const CA=C.clone().add(A).multiplyScalar(0.5);
+    out.push(
+      A.x,A.y,A.z, AB.x,AB.y,AB.z, CA.x,CA.y,CA.z,
+      AB.x,AB.y,AB.z, B.x,B.y,B.z, BC.x,BC.y,BC.z,
+      CA.x,CA.y,CA.z, BC.x,BC.y,BC.z, C.x,C.y,C.z,
+      AB.x,AB.y,AB.z, BC.x,BC.y,BC.z, CA.x,CA.y,CA.z
+    );
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(out,3));
+  g.computeVertexNormals();
+  return g;
+}
+
+document.getElementById('subdivide').onclick=()=>{
+  let levels=+document.getElementById('subdiv').value;
+  let g=geometry;
+  for(let i=0;i<levels;i++) g=subdivideOnce(g);
+  geometry.dispose();
+  geometry=g;
+  mesh.geometry=geometry;
+  console.log('Subdivided verts:', geometry.attributes.position.count);
+};
+
+// ---------- STL ----------
+const loader=new THREE.STLLoader();
+document.getElementById('stlInput').onchange=e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const r=new FileReader(); r.onload=()=>{
+    geometry=loader.parse(r.result).toNonIndexed();
+    geometry.computeVertexNormals();
+    mesh.geometry=geometry;
+  }; r.readAsArrayBuffer(f);
+};
+
+document.getElementById('exportSTL').onclick=()=>{
+  const ex=new THREE.STLExporter();
+  const data=ex.parse(mesh);
+  const blob=new Blob([data],{type:'application/octet-stream'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='sculpt.stl'; a.click();
+};
+
+function animate(){ requestAnimationFrame(animate); renderer.render(scene,camera); }
+animate();
+</script>
+</body>
+</html>
